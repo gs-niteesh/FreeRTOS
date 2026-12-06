@@ -1,24 +1,27 @@
 /*
  * Privileged (S-mode) tasks:
- *  - Rx/Tx: queue pair, exercising the tick and kernel yields (SSIP).  Rx
- *    also reports the U-mode task's counters.
+ *  - Rx/Tx: queue pair, exercising the tick and kernel yields (SSIP).
  *  - YieldA/YieldB: check that taskYIELD() (ecall -> shim -> SSIP) switches:
  *    A clears a flag and yields, B sets it.  Requires configUSE_TIME_SLICING 0.
+ *  - Report: prints what the U-mode tasks send on xReportQueue.
  *
- * Unprivileged (U-mode) tasks, which cannot call kernel APIs yet:
- *  - User: counts and calls taskYIELD() (a U-mode ecall).  Its counters live
- *    in its only region, xUserData.  It shares priority 0 with the idle task,
- *    which also yields (configIDLE_SHOULD_YIELD), so the two alternate.
- *  - Bad: created only for make TEST=3..6.  Breaks a rule once; the port
- *    deletes it and the rest of the system carries on.
+ * Unprivileged (U-mode) tasks, which reach the kernel only through system
+ * calls.  The queue handle comes in pvParameters: the variable holding it is
+ * kernel memory.
+ *  - User: every 500 ms counts in its region, xUserData, and sends the count
+ *    from there (vTaskDelay, xTaskGetTickCount, xQueueSend).
+ *  - Bad: created only for make TEST=3..8.  Breaks a rule once.
  *
  * make TEST=n:
  *   1: S-mode load from unmapped memory -> load page fault, system halts
  *   2: S-mode store to kernel code       -> store page fault, system halts
  *   3: Bad reads kernel data              -> load page fault, Bad deleted
  *   4: Bad writes its read-only region    -> store page fault, Bad deleted
- *   5: Bad calls a kernel API directly    -> instruction page fault, Bad deleted
+ *   5: Bad calls an Impl directly         -> instruction page fault, Bad deleted
  *   6: Bad reads User's stack             -> load page fault, Bad deleted
+ *   7: Bad sends from kernel memory       -> xQueueSend() fails, Bad reports it
+ *   8: Bad has xTaskDelayUntil() write    -> refused, region unchanged, Bad
+ *      to its read-only region               reports it
  */
 
 #include "FreeRTOS.h"
@@ -42,12 +45,15 @@
     #define mainTEST    0
 #endif
 
+/* Report items from Bad carry this tag and a pass (1) / fail (0) result. */
+#define mainBAD_REPORT_TAG                 ( 1ULL << 63 )
+
 typedef union
 {
     struct
     {
         volatile uint64_t ullCount;
-        volatile uint64_t ullYields;
+        volatile uint64_t ullTick;
     } x;
     uint8_t ucPage[ mainPAGE_SIZE ];
 } UserPage_t;
@@ -55,6 +61,7 @@ typedef union
 extern char __kernel_data_end__[];
 
 static QueueHandle_t xQueue = NULL;
+static QueueHandle_t xReportQueue = NULL;
 
 static volatile uint32_t ulYieldFlag = 0;
 static volatile BaseType_t xYieldTestDone = pdFALSE;
@@ -109,10 +116,6 @@ static void prvQueueReceiveTask( void * pvParameters )
             vConsoleWriteDec( ++ulCount );
             vConsoleWrite( ", tick = " );
             vConsoleWriteDec( xTaskGetTickCount() );
-            vConsoleWrite( ", User: count = " );
-            vConsoleWriteDec( xUserData.x.ullCount );
-            vConsoleWrite( ", yields = " );
-            vConsoleWriteDec( xUserData.x.ullYields );
             vConsoleWrite( "\n" );
         }
         taskEXIT_CRITICAL();
@@ -167,43 +170,84 @@ static void prvYieldTaskB( void * pvParameters )
 }
 /*-----------------------------------------------------------*/
 
-static void prvUserTask( void * pvParameters )
+static void prvReportTask( void * pvParameters )
 {
+    uint64_t ullItem;
+
     ( void ) pvParameters;
 
     for( ; ; )
     {
-        xUserData.x.ullCount++;
+        xQueueReceive( xReportQueue, &ullItem, portMAX_DELAY );
 
-        if( ( xUserData.x.ullCount & 0xFFFF ) == 0 )
+        taskENTER_CRITICAL();
         {
-            xUserData.x.ullYields++;
-            taskYIELD();
+            if( ( ullItem & mainBAD_REPORT_TAG ) != 0 )
+            {
+                vConsoleWrite( ( ullItem & 1 ) ? "Bad: kernel refused the bad buffer, PASS\n" : "Bad: kernel used the bad buffer, FAIL\n" );
+            }
+            else
+            {
+                vConsoleWrite( "User: count = " );
+                vConsoleWriteDec( ullItem );
+                vConsoleWrite( ", sent at tick " );
+                vConsoleWriteDec( xUserData.x.ullTick );
+                vConsoleWrite( "\n" );
+            }
         }
+        taskEXIT_CRITICAL();
+    }
+}
+/*-----------------------------------------------------------*/
+
+static void prvUserTask( void * pvParameters )
+{
+    QueueHandle_t xQueueToReport = ( QueueHandle_t ) pvParameters;
+
+    for( ; ; )
+    {
+        vTaskDelay( pdMS_TO_TICKS( 500 ) );
+
+        xUserData.x.ullCount++;
+        xUserData.x.ullTick = xTaskGetTickCount();
+        xQueueSend( xQueueToReport, ( const void * ) &xUserData.x.ullCount, portMAX_DELAY );
     }
 }
 /*-----------------------------------------------------------*/
 
 #if ( mainTEST >= 3 )
 
+    void MPU_vTaskDelayImpl( const TickType_t xTicksToDelay );
+
     static void prvBadTask( void * pvParameters )
     {
-        ( void ) pvParameters;
+        QueueHandle_t xQueueToReport = ( QueueHandle_t ) pvParameters;
+        uint64_t ullReport = mainBAD_REPORT_TAG;
+
+        ( void ) xQueueToReport;
+        ( void ) ullReport;
 
         #if ( mainTEST == 3 )
             ( void ) *( volatile QueueHandle_t * ) &xQueue;
         #elif ( mainTEST == 4 )
             xBadReadOnly.x.ullCount = 1;
         #elif ( mainTEST == 5 )
-            vTaskDelay( 1 );
+            MPU_vTaskDelayImpl( 1 );
         #elif ( mainTEST == 6 )
             ( void ) *( volatile StackType_t * ) xUserTaskStack;
+        #elif ( mainTEST == 7 )
+            ullReport |= ( xQueueSend( xQueueToReport, ( const void * ) &xQueue, 0 ) == pdFAIL ) ? 1 : 0;
+            xQueueSend( xQueueToReport, &ullReport, portMAX_DELAY );
+        #elif ( mainTEST == 8 )
+            xTaskDelayUntil( ( TickType_t * ) &xBadReadOnly.x.ullCount, 1 );
+            ullReport |= ( xBadReadOnly.x.ullCount == 0 ) ? 1 : 0;
+            xQueueSend( xQueueToReport, &ullReport, portMAX_DELAY );
         #endif
 
-        /* Not reached: the access above faults and the task is deleted. */
+        /* Tests 3-6 do not get here: the task faults and is deleted. */
         for( ; ; )
         {
-            taskYIELD();
+            vTaskDelay( portMAX_DELAY );
         }
     }
 
@@ -217,8 +261,8 @@ int main_blinky( void )
         .pvTaskCode     = prvUserTask,
         .pcName         = "User",
         .usStackDepth   = mainUSER_TASK_STACK_WORDS,
-        .pvParameters   = NULL,
-        .uxPriority     = tskIDLE_PRIORITY, /* No portPRIVILEGE_BIT: U-mode. */
+        .pvParameters   = NULL,             /* Set to xReportQueue below. */
+        .uxPriority     = tskIDLE_PRIORITY + 1, /* No portPRIVILEGE_BIT: U-mode. */
         .puxStackBuffer = xUserTaskStack,
         .xRegions       = { { &xUserData, sizeof( xUserData ), portMPU_REGION_READ_WRITE } },
     };
@@ -230,14 +274,17 @@ int main_blinky( void )
             .pcName         = "Bad",
             .usStackDepth   = mainUSER_TASK_STACK_WORDS,
             .pvParameters   = NULL,
-            .uxPriority     = mainQUEUE_RECEIVE_TASK_PRIORITY,
+            .uxPriority     = tskIDLE_PRIORITY + 1,
             .puxStackBuffer = xBadTaskStack,
             .xRegions       = { { &xBadReadOnly, sizeof( xBadReadOnly ), portMPU_REGION_READ_ONLY } },
         };
     #endif
 
+    TaskParameters_t xParameters;
+
     xQueue = xQueueCreate( mainQUEUE_LENGTH, sizeof( uint32_t ) );
-    configASSERT( xQueue != NULL );
+    xReportQueue = xQueueCreate( 4, sizeof( uint64_t ) );
+    configASSERT( ( xQueue != NULL ) && ( xReportQueue != NULL ) );
 
     xTaskCreate( prvQueueReceiveTask, "Rx", configMINIMAL_STACK_SIZE * 2U, NULL,
                  mainQUEUE_RECEIVE_TASK_PRIORITY | portPRIVILEGE_BIT, NULL );
@@ -247,10 +294,17 @@ int main_blinky( void )
                  mainYIELD_TEST_PRIORITY | portPRIVILEGE_BIT, NULL );
     xTaskCreate( prvYieldTaskB, "YieldB", configMINIMAL_STACK_SIZE * 2U, NULL,
                  mainYIELD_TEST_PRIORITY | portPRIVILEGE_BIT, NULL );
-    xTaskCreateRestricted( &xUserTaskParameters, NULL );
+    xTaskCreate( prvReportTask, "Report", configMINIMAL_STACK_SIZE * 2U, NULL,
+                 mainQUEUE_RECEIVE_TASK_PRIORITY | portPRIVILEGE_BIT, NULL );
+
+    xParameters = xUserTaskParameters;
+    xParameters.pvParameters = xReportQueue;
+    xTaskCreateRestricted( &xParameters, NULL );
 
     #if ( mainTEST >= 3 )
-        xTaskCreateRestricted( &xBadTaskParameters, NULL );
+        xParameters = xBadTaskParameters;
+        xParameters.pvParameters = xReportQueue;
+        xTaskCreateRestricted( &xParameters, NULL );
     #endif
 
     vTaskStartScheduler();
