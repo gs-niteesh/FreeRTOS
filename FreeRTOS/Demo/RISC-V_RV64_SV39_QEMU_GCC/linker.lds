@@ -8,10 +8,12 @@ MEMORY
 }
 
 /*
- * The RISC-V_SV39 port maps the kernel from these page-aligned ranges:
- *   __kernel_text_start__   .. __kernel_text_end__     R-X
- *   __kernel_rodata_start__ .. __kernel_rodata_end__   R--
- *   __kernel_data_start__   .. __kernel_data_end__     RW-
+ * The RISC-V_SV39 port maps these page-aligned ranges:
+ *   __kernel_text_*   kernel only, R-X  (boot code, shim, privileged_functions)
+ *   __user_text_*     R-X; also U-mode executable in unprivileged task roots
+ *   __rodata_*        R--; also U-mode readable in unprivileged task roots
+ *   __kernel_data_*   kernel only, RW-  (all data; unprivileged tasks only get
+ *                     their stack and their regions)
  */
 SECTIONS
 {
@@ -19,33 +21,31 @@ SECTIONS
     {
         __kernel_text_start__ = .;
         KEEP( *(.text.init) )
-        *(.text .text.*)
-    } > ram
-
-    .privileged_functions ALIGN( 4K ) :
-    {
         __privileged_functions_start__ = .;
         *(privileged_functions)
         . = ALIGN( 4K );
         __privileged_functions_end__ = .;
+        __kernel_text_end__ = .;
     } > ram
 
-    .freertos_system_calls :
+    .user_text :
     {
+        __user_text_start__ = .;
+        *(.text .text.*)
         __syscalls_flash_start__ = .;
         *(freertos_system_calls)
-        . = ALIGN( 4K );
         __syscalls_flash_end__ = .;
-        __kernel_text_end__ = .;
+        . = ALIGN( 4K );
+        __user_text_end__ = .;
     } > ram
 
     .rodata :
     {
-        __kernel_rodata_start__ = .;
+        __rodata_start__ = .;
         *(.rodata .rodata.*)
         *(.srodata .srodata.*)
         . = ALIGN( 4K );
-        __kernel_rodata_end__ = .;
+        __rodata_end__ = .;
     } > ram
 
     .data :

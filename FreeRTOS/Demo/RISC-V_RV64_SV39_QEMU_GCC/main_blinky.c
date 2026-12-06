@@ -1,19 +1,24 @@
 /*
- * Rx/Tx/YieldA/YieldB are privileged (S-mode).  Rx/Tx exercise the tick and
- * kernel yields (SSIP).  YieldA/YieldB check that taskYIELD() (ecall -> shim
- * -> SSIP) switches: A clears a flag and yields, B sets it.  Requires
- * configUSE_TIME_SLICING 0.
+ * Privileged (S-mode) tasks:
+ *  - Rx/Tx: queue pair, exercising the tick and kernel yields (SSIP).  Rx
+ *    also reports the U-mode task's counters.
+ *  - YieldA/YieldB: check that taskYIELD() (ecall -> shim -> SSIP) switches:
+ *    A clears a flag and yields, B sets it.  Requires configUSE_TIME_SLICING 0.
  *
- * User runs in U-mode; it only counts and calls taskYIELD() (a U-mode
- * ecall).  It shares priority 0 with the idle task, which also yields
- * (configIDLE_SHOULD_YIELD), so the two alternate.
+ * Unprivileged (U-mode) tasks, which cannot call kernel APIs yet:
+ *  - User: counts and calls taskYIELD() (a U-mode ecall).  Its counters live
+ *    in its only region, xUserData.  It shares priority 0 with the idle task,
+ *    which also yields (configIDLE_SHOULD_YIELD), so the two alternate.
+ *  - Bad: created only for make TEST=3..6.  Breaks a rule once; the port
+ *    deletes it and the rest of the system carries on.
  *
- * Until user pages are mapped, the U-mode task and the MMU fault checks are
- * selected with mainTEST (make TEST=n); each one ends in the exception
- * handler:
- *   1: create User           -> instruction page fault (0xc) from U-mode
- *   2: S-mode load, unmapped -> load page fault (0xd) from S-mode
- *   3: S-mode store to code  -> store page fault (0xf) from S-mode
+ * make TEST=n:
+ *   1: S-mode load from unmapped memory -> load page fault, system halts
+ *   2: S-mode store to kernel code       -> store page fault, system halts
+ *   3: Bad reads kernel data              -> load page fault, Bad deleted
+ *   4: Bad writes its read-only region    -> store page fault, Bad deleted
+ *   5: Bad calls a kernel API directly    -> instruction page fault, Bad deleted
+ *   6: Bad reads User's stack             -> load page fault, Bad deleted
  */
 
 #include "FreeRTOS.h"
@@ -28,11 +33,24 @@
 #define mainQUEUE_SEND_FREQUENCY_MS        pdMS_TO_TICKS( 1000 )
 #define mainQUEUE_LENGTH                   ( 1 )
 #define mainYIELD_TEST_ITERATIONS          ( 1000 )
-#define mainUSER_TASK_STACK_WORDS          ( 256 )
+
+/* Unprivileged stacks and regions are whole, aligned pages. */
+#define mainPAGE_SIZE                      ( 4096 )
+#define mainUSER_TASK_STACK_WORDS          ( mainPAGE_SIZE / sizeof( StackType_t ) )
 
 #ifndef mainTEST
     #define mainTEST    0
 #endif
+
+typedef union
+{
+    struct
+    {
+        volatile uint64_t ullCount;
+        volatile uint64_t ullYields;
+    } x;
+    uint8_t ucPage[ mainPAGE_SIZE ];
+} UserPage_t;
 
 extern char __kernel_data_end__[];
 
@@ -41,9 +59,13 @@ static QueueHandle_t xQueue = NULL;
 static volatile uint32_t ulYieldFlag = 0;
 static volatile BaseType_t xYieldTestDone = pdFALSE;
 
-static volatile uint64_t ullUserCounter = 0;
-static volatile uint64_t ullUserYields = 0;
-static StackType_t xUserTaskStack[ mainUSER_TASK_STACK_WORDS ] __attribute__( ( aligned( 16 ) ) );
+static UserPage_t xUserData __attribute__( ( aligned( mainPAGE_SIZE ) ) );
+static StackType_t xUserTaskStack[ mainUSER_TASK_STACK_WORDS ] __attribute__( ( aligned( mainPAGE_SIZE ) ) );
+
+#if ( mainTEST >= 3 )
+    static UserPage_t xBadReadOnly __attribute__( ( aligned( mainPAGE_SIZE ) ) );
+    static StackType_t xBadTaskStack[ mainUSER_TASK_STACK_WORDS ] __attribute__( ( aligned( mainPAGE_SIZE ) ) );
+#endif
 
 /*-----------------------------------------------------------*/
 
@@ -54,9 +76,9 @@ static void prvQueueSendTask( void * pvParameters )
 
     ( void ) pvParameters;
 
-    #if ( mainTEST == 2 )
+    #if ( mainTEST == 1 )
         ( void ) *( volatile uint32_t * ) __kernel_data_end__;
-    #elif ( mainTEST == 3 )
+    #elif ( mainTEST == 2 )
         *( volatile uint32_t * ) prvQueueSendTask = 0;
     #endif
 
@@ -87,6 +109,10 @@ static void prvQueueReceiveTask( void * pvParameters )
             vConsoleWriteDec( ++ulCount );
             vConsoleWrite( ", tick = " );
             vConsoleWriteDec( xTaskGetTickCount() );
+            vConsoleWrite( ", User: count = " );
+            vConsoleWriteDec( xUserData.x.ullCount );
+            vConsoleWrite( ", yields = " );
+            vConsoleWriteDec( xUserData.x.ullYields );
             vConsoleWrite( "\n" );
         }
         taskEXIT_CRITICAL();
@@ -147,15 +173,41 @@ static void prvUserTask( void * pvParameters )
 
     for( ; ; )
     {
-        ullUserCounter++;
+        xUserData.x.ullCount++;
 
-        if( ( ullUserCounter & 0xFFFF ) == 0 )
+        if( ( xUserData.x.ullCount & 0xFFFF ) == 0 )
         {
-            ullUserYields++;
+            xUserData.x.ullYields++;
             taskYIELD();
         }
     }
 }
+/*-----------------------------------------------------------*/
+
+#if ( mainTEST >= 3 )
+
+    static void prvBadTask( void * pvParameters )
+    {
+        ( void ) pvParameters;
+
+        #if ( mainTEST == 3 )
+            ( void ) *( volatile QueueHandle_t * ) &xQueue;
+        #elif ( mainTEST == 4 )
+            xBadReadOnly.x.ullCount = 1;
+        #elif ( mainTEST == 5 )
+            vTaskDelay( 1 );
+        #elif ( mainTEST == 6 )
+            ( void ) *( volatile StackType_t * ) xUserTaskStack;
+        #endif
+
+        /* Not reached: the access above faults and the task is deleted. */
+        for( ; ; )
+        {
+            taskYIELD();
+        }
+    }
+
+#endif /* mainTEST >= 3 */
 /*-----------------------------------------------------------*/
 
 int main_blinky( void )
@@ -168,8 +220,21 @@ int main_blinky( void )
         .pvParameters   = NULL,
         .uxPriority     = tskIDLE_PRIORITY, /* No portPRIVILEGE_BIT: U-mode. */
         .puxStackBuffer = xUserTaskStack,
-        .xRegions       = { { 0 } },
+        .xRegions       = { { &xUserData, sizeof( xUserData ), portMPU_REGION_READ_WRITE } },
     };
+
+    #if ( mainTEST >= 3 )
+        static const TaskParameters_t xBadTaskParameters =
+        {
+            .pvTaskCode     = prvBadTask,
+            .pcName         = "Bad",
+            .usStackDepth   = mainUSER_TASK_STACK_WORDS,
+            .pvParameters   = NULL,
+            .uxPriority     = mainQUEUE_RECEIVE_TASK_PRIORITY,
+            .puxStackBuffer = xBadTaskStack,
+            .xRegions       = { { &xBadReadOnly, sizeof( xBadReadOnly ), portMPU_REGION_READ_ONLY } },
+        };
+    #endif
 
     xQueue = xQueueCreate( mainQUEUE_LENGTH, sizeof( uint32_t ) );
     configASSERT( xQueue != NULL );
@@ -182,13 +247,14 @@ int main_blinky( void )
                  mainYIELD_TEST_PRIORITY | portPRIVILEGE_BIT, NULL );
     xTaskCreate( prvYieldTaskB, "YieldB", configMINIMAL_STACK_SIZE * 2U, NULL,
                  mainYIELD_TEST_PRIORITY | portPRIVILEGE_BIT, NULL );
-    #if ( mainTEST == 1 )
-        xTaskCreateRestricted( &xUserTaskParameters, NULL );
-    #else
-        ( void ) xUserTaskParameters;
+    xTaskCreateRestricted( &xUserTaskParameters, NULL );
+
+    #if ( mainTEST >= 3 )
+        xTaskCreateRestricted( &xBadTaskParameters, NULL );
     #endif
 
     vTaskStartScheduler();
 
+    /* Only reached if there was not enough heap to start the scheduler. */
     return 0;
 }

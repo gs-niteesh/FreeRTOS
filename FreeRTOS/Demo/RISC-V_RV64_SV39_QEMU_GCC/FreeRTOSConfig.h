@@ -46,7 +46,8 @@
 #define configUSE_MPU_WRAPPERS_V1                   0
 #define configSYSTEM_CALL_STACK_SIZE                512
 #define configPROTECTED_KERNEL_OBJECT_POOL_SIZE     16
-#define configPAGE_TABLE_POOL_SIZE                  8
+/* Kernel root: 6 pages; each unprivileged task: 3 more (root, RAM L1, RAM L0). */
+#define configPAGE_TABLE_POOL_SIZE                  16
 /* Device memory the kernel side touches, besides mtime. */
 #define configKERNEL_DEVICE_REGIONS                 { { NS16550_BASE, 0x100 } }
 

@@ -51,6 +51,26 @@ void freertos_risc_v_application_exception_handler( uint64_t ullScause,
 }
 /*-----------------------------------------------------------*/
 
+void vApplicationUserTaskFaultHook( uint64_t ullScause,
+                                    uint64_t ullSepc,
+                                    uint64_t ullStval )
+{
+    taskENTER_CRITICAL();
+    {
+        vConsoleWrite( "*** U-mode task '" );
+        vConsoleWrite( pcTaskGetName( NULL ) );
+        vConsoleWrite( "' faulted: scause = " );
+        vConsoleWriteHex( ullScause );
+        vConsoleWrite( " sepc = " );
+        vConsoleWriteHex( ullSepc );
+        vConsoleWrite( " stval = " );
+        vConsoleWriteHex( ullStval );
+        vConsoleWrite( ", deleting it\n" );
+    }
+    taskEXIT_CRITICAL();
+}
+/*-----------------------------------------------------------*/
+
 void vApplicationMallocFailedHook( void )
 {
     taskDISABLE_INTERRUPTS();
