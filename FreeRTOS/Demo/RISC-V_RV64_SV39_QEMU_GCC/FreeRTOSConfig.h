@@ -21,7 +21,7 @@
 #define configMAX_TASK_NAME_LEN         ( 16 )
 #define configUSE_TRACE_FACILITY        0
 #define configUSE_16_BIT_TICKS          0
-#define configIDLE_SHOULD_YIELD         0
+#define configIDLE_SHOULD_YIELD         1
 #define configUSE_MUTEXES               1
 #define configQUEUE_REGISTRY_SIZE       8
 #define configCHECK_FOR_STACK_OVERFLOW  2
@@ -40,6 +40,12 @@
 
 /* RISC-V definitions. */
 #define configISR_STACK_SIZE_WORDS      2048
+
+/* MPU (Sv39 MMU) definitions. */
+#define configENABLE_MPU                            1
+#define configUSE_MPU_WRAPPERS_V1                   0
+#define configSYSTEM_CALL_STACK_SIZE                512
+#define configPROTECTED_KERNEL_OBJECT_POOL_SIZE     16
 
 /* Assert definitions. */
 void vAssertCalled( const char * pcFile, unsigned long ulLine );

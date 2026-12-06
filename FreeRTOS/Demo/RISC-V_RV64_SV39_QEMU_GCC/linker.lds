@@ -15,6 +15,23 @@ SECTIONS
         *(.text .text.*)
     } > ram
 
+    /* Page aligned in preparation for the Sv39 mappings (step 3/4). */
+    .privileged_functions ALIGN( 4K ) :
+    {
+        __privileged_functions_start__ = .;
+        *(privileged_functions)
+        . = ALIGN( 4K );
+        __privileged_functions_end__ = .;
+    } > ram
+
+    .freertos_system_calls :
+    {
+        __syscalls_flash_start__ = .;
+        *(freertos_system_calls)
+        . = ALIGN( 4K );
+        __syscalls_flash_end__ = .;
+    } > ram
+
     .rodata :
     {
         . = ALIGN( 8 );
@@ -28,6 +45,14 @@ SECTIONS
         *(.data .data.*)
         __global_pointer$ = . + 0x800;
         *(.sdata .sdata.*)
+    } > ram
+
+    .privileged_data ALIGN( 4K ) :
+    {
+        __privileged_data_start__ = .;
+        *(privileged_data)
+        . = ALIGN( 4K );
+        __privileged_data_end__ = .;
     } > ram
 
     .bss (NOLOAD) :

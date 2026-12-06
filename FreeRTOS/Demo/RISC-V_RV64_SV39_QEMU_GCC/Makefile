@@ -19,8 +19,7 @@ ARCHFLAGS = -march=rv64gc -mabi=lp64d -mcmodel=medany
 CPPFLAGS = \
 	-I . \
 	-I $(RTOS_SOURCE_DIR)/include \
-	-I $(PORT_DIR) \
-	-I $(RTOS_SOURCE_DIR)/portable/GCC/RISC-V/chip_specific_extensions/RISCV_no_extensions
+	-I $(PORT_DIR)
 
 CFLAGS = $(ARCHFLAGS) -Wall -Wextra -Wno-unused-parameter \
 	-ffreestanding -fno-builtin \
@@ -36,12 +35,16 @@ LDFLAGS = $(ARCHFLAGS) -nostartfiles -nostdlib -Tlinker.lds \
 	-Xlinker --gc-sections -Xlinker -Map=$(BUILD_DIR)/RTOSDemo.map
 
 SRCS = main.c main_blinky.c console.c libc_min.c \
+	$(RTOS_SOURCE_DIR)/event_groups.c \
 	$(RTOS_SOURCE_DIR)/list.c \
 	$(RTOS_SOURCE_DIR)/queue.c \
+	$(RTOS_SOURCE_DIR)/stream_buffer.c \
 	$(RTOS_SOURCE_DIR)/tasks.c \
 	$(RTOS_SOURCE_DIR)/timers.c \
 	$(RTOS_SOURCE_DIR)/portable/MemMang/heap_4.c \
-	$(PORT_DIR)/port.c
+	$(RTOS_SOURCE_DIR)/portable/Common/mpu_wrappers_v2.c \
+	$(PORT_DIR)/port.c \
+	$(PORT_DIR)/mpu_wrappers_v2_asm.c
 
 ASMS = start.S \
 	$(PORT_DIR)/portASM.S \
@@ -63,6 +66,9 @@ $(BUILD_DIR)/%.o: %.c Makefile
 $(BUILD_DIR)/%.o: %.S Makefile
 	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
+
+# v2 wrappers cast small int32 handle indices to/from 64-bit pointers.
+$(BUILD_DIR)/$(RTOS_SOURCE_DIR)/portable/Common/mpu_wrappers_v2.o: CFLAGS += -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast
 
 run: $(BUILD_DIR)/RTOSDemo.axf
 	$(QEMU) $(QEMU_FLAGS)

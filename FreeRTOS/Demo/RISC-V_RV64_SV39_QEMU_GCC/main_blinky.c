@@ -1,7 +1,13 @@
 /*
- * All tasks run in S-mode.  Rx/Tx exercise the tick and kernel yields (SSIP).
- * YieldA/YieldB check that taskYIELD() (ecall -> shim -> SSIP) switches: A
- * clears a flag and yields, B sets it.  Requires configUSE_TIME_SLICING 0.
+ * Rx/Tx/YieldA/YieldB are privileged (S-mode).  Rx/Tx exercise the tick and
+ * kernel yields (SSIP).  YieldA/YieldB check that taskYIELD() (ecall -> shim
+ * -> SSIP) switches: A clears a flag and yields, B sets it.  Requires
+ * configUSE_TIME_SLICING 0.
+ *
+ * User runs in U-mode.  Paging is still off, so it may touch any memory, but
+ * it cannot call kernel APIs yet; it only counts and calls taskYIELD()
+ * (a U-mode ecall).  It shares priority 0 with the idle task, which also
+ * yields (configIDLE_SHOULD_YIELD), so the two alternate.
  */
 
 #include "FreeRTOS.h"
@@ -16,11 +22,16 @@
 #define mainQUEUE_SEND_FREQUENCY_MS        pdMS_TO_TICKS( 1000 )
 #define mainQUEUE_LENGTH                   ( 1 )
 #define mainYIELD_TEST_ITERATIONS          ( 1000 )
+#define mainUSER_TASK_STACK_WORDS          ( 256 )
 
 static QueueHandle_t xQueue = NULL;
 
 static volatile uint32_t ulYieldFlag = 0;
 static volatile BaseType_t xYieldTestDone = pdFALSE;
+
+static volatile uint64_t ullUserCounter = 0;
+static volatile uint64_t ullUserYields = 0;
+static StackType_t xUserTaskStack[ mainUSER_TASK_STACK_WORDS ] __attribute__( ( aligned( 16 ) ) );
 
 /*-----------------------------------------------------------*/
 
@@ -58,6 +69,10 @@ static void prvQueueReceiveTask( void * pvParameters )
             vConsoleWriteDec( ++ulCount );
             vConsoleWrite( ", tick = " );
             vConsoleWriteDec( xTaskGetTickCount() );
+            vConsoleWrite( ", U-mode task: count = " );
+            vConsoleWriteDec( ullUserCounter );
+            vConsoleWrite( ", yields = " );
+            vConsoleWriteDec( ullUserYields );
             vConsoleWrite( "\n" );
         }
         taskEXIT_CRITICAL();
@@ -112,19 +127,48 @@ static void prvYieldTaskB( void * pvParameters )
 }
 /*-----------------------------------------------------------*/
 
+static void prvUserTask( void * pvParameters )
+{
+    ( void ) pvParameters;
+
+    for( ; ; )
+    {
+        ullUserCounter++;
+
+        if( ( ullUserCounter & 0xFFFF ) == 0 )
+        {
+            ullUserYields++;
+            taskYIELD();
+        }
+    }
+}
+/*-----------------------------------------------------------*/
+
 int main_blinky( void )
 {
+    static const TaskParameters_t xUserTaskParameters =
+    {
+        .pvTaskCode     = prvUserTask,
+        .pcName         = "User",
+        .usStackDepth   = mainUSER_TASK_STACK_WORDS,
+        .pvParameters   = NULL,
+        .uxPriority     = tskIDLE_PRIORITY, /* No portPRIVILEGE_BIT: U-mode. */
+        .puxStackBuffer = xUserTaskStack,
+        .xRegions       = { { 0 } },
+    };
+
     xQueue = xQueueCreate( mainQUEUE_LENGTH, sizeof( uint32_t ) );
     configASSERT( xQueue != NULL );
 
     xTaskCreate( prvQueueReceiveTask, "Rx", configMINIMAL_STACK_SIZE * 2U, NULL,
-                 mainQUEUE_RECEIVE_TASK_PRIORITY, NULL );
+                 mainQUEUE_RECEIVE_TASK_PRIORITY | portPRIVILEGE_BIT, NULL );
     xTaskCreate( prvQueueSendTask, "Tx", configMINIMAL_STACK_SIZE * 2U, NULL,
-                 mainQUEUE_SEND_TASK_PRIORITY, NULL );
+                 mainQUEUE_SEND_TASK_PRIORITY | portPRIVILEGE_BIT, NULL );
     xTaskCreate( prvYieldTaskA, "YieldA", configMINIMAL_STACK_SIZE * 2U, NULL,
-                 mainYIELD_TEST_PRIORITY, NULL );
+                 mainYIELD_TEST_PRIORITY | portPRIVILEGE_BIT, NULL );
     xTaskCreate( prvYieldTaskB, "YieldB", configMINIMAL_STACK_SIZE * 2U, NULL,
-                 mainYIELD_TEST_PRIORITY, NULL );
+                 mainYIELD_TEST_PRIORITY | portPRIVILEGE_BIT, NULL );
+    xTaskCreateRestricted( &xUserTaskParameters, NULL );
 
     vTaskStartScheduler();
 
