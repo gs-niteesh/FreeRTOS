@@ -25,6 +25,10 @@ CFLAGS = $(ARCHFLAGS) -Wall -Wextra -Wno-unused-parameter \
 	-ffreestanding -fno-builtin \
 	-ffunction-sections -fdata-sections -g
 
+ifdef TEST
+    CFLAGS += -DmainTEST=$(TEST)
+endif
+
 ifeq ($(DEBUG), 1)
     CFLAGS += -Og -ggdb3
 else
@@ -44,6 +48,7 @@ SRCS = main.c main_blinky.c console.c libc_min.c \
 	$(RTOS_SOURCE_DIR)/portable/MemMang/heap_4.c \
 	$(RTOS_SOURCE_DIR)/portable/Common/mpu_wrappers_v2.c \
 	$(PORT_DIR)/port.c \
+	$(PORT_DIR)/portMMU.c \
 	$(PORT_DIR)/mpu_wrappers_v2_asm.c
 
 ASMS = start.S \

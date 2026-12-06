@@ -4,10 +4,16 @@
  * -> SSIP) switches: A clears a flag and yields, B sets it.  Requires
  * configUSE_TIME_SLICING 0.
  *
- * User runs in U-mode.  Paging is still off, so it may touch any memory, but
- * it cannot call kernel APIs yet; it only counts and calls taskYIELD()
- * (a U-mode ecall).  It shares priority 0 with the idle task, which also
- * yields (configIDLE_SHOULD_YIELD), so the two alternate.
+ * User runs in U-mode; it only counts and calls taskYIELD() (a U-mode
+ * ecall).  It shares priority 0 with the idle task, which also yields
+ * (configIDLE_SHOULD_YIELD), so the two alternate.
+ *
+ * Until user pages are mapped, the U-mode task and the MMU fault checks are
+ * selected with mainTEST (make TEST=n); each one ends in the exception
+ * handler:
+ *   1: create User           -> instruction page fault (0xc) from U-mode
+ *   2: S-mode load, unmapped -> load page fault (0xd) from S-mode
+ *   3: S-mode store to code  -> store page fault (0xf) from S-mode
  */
 
 #include "FreeRTOS.h"
@@ -23,6 +29,12 @@
 #define mainQUEUE_LENGTH                   ( 1 )
 #define mainYIELD_TEST_ITERATIONS          ( 1000 )
 #define mainUSER_TASK_STACK_WORDS          ( 256 )
+
+#ifndef mainTEST
+    #define mainTEST    0
+#endif
+
+extern char __kernel_data_end__[];
 
 static QueueHandle_t xQueue = NULL;
 
@@ -41,6 +53,12 @@ static void prvQueueSendTask( void * pvParameters )
     const uint32_t ulValueToSend = 100UL;
 
     ( void ) pvParameters;
+
+    #if ( mainTEST == 2 )
+        ( void ) *( volatile uint32_t * ) __kernel_data_end__;
+    #elif ( mainTEST == 3 )
+        *( volatile uint32_t * ) prvQueueSendTask = 0;
+    #endif
 
     xNextWakeTime = xTaskGetTickCount();
 
@@ -69,10 +87,6 @@ static void prvQueueReceiveTask( void * pvParameters )
             vConsoleWriteDec( ++ulCount );
             vConsoleWrite( ", tick = " );
             vConsoleWriteDec( xTaskGetTickCount() );
-            vConsoleWrite( ", U-mode task: count = " );
-            vConsoleWriteDec( ullUserCounter );
-            vConsoleWrite( ", yields = " );
-            vConsoleWriteDec( ullUserYields );
             vConsoleWrite( "\n" );
         }
         taskEXIT_CRITICAL();
@@ -168,7 +182,11 @@ int main_blinky( void )
                  mainYIELD_TEST_PRIORITY | portPRIVILEGE_BIT, NULL );
     xTaskCreate( prvYieldTaskB, "YieldB", configMINIMAL_STACK_SIZE * 2U, NULL,
                  mainYIELD_TEST_PRIORITY | portPRIVILEGE_BIT, NULL );
-    xTaskCreateRestricted( &xUserTaskParameters, NULL );
+    #if ( mainTEST == 1 )
+        xTaskCreateRestricted( &xUserTaskParameters, NULL );
+    #else
+        ( void ) xUserTaskParameters;
+    #endif
 
     vTaskStartScheduler();
 

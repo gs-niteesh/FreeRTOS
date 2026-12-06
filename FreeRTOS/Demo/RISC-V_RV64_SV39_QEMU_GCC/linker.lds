@@ -7,15 +7,21 @@ MEMORY
     ram (rwx) : ORIGIN = 0x80000000, LENGTH = 128M
 }
 
+/*
+ * The RISC-V_SV39 port maps the kernel from these page-aligned ranges:
+ *   __kernel_text_start__   .. __kernel_text_end__     R-X
+ *   __kernel_rodata_start__ .. __kernel_rodata_end__   R--
+ *   __kernel_data_start__   .. __kernel_data_end__     RW-
+ */
 SECTIONS
 {
     .text :
     {
+        __kernel_text_start__ = .;
         KEEP( *(.text.init) )
         *(.text .text.*)
     } > ram
 
-    /* Page aligned in preparation for the Sv39 mappings (step 3/4). */
     .privileged_functions ALIGN( 4K ) :
     {
         __privileged_functions_start__ = .;
@@ -30,18 +36,21 @@ SECTIONS
         *(freertos_system_calls)
         . = ALIGN( 4K );
         __syscalls_flash_end__ = .;
+        __kernel_text_end__ = .;
     } > ram
 
     .rodata :
     {
-        . = ALIGN( 8 );
+        __kernel_rodata_start__ = .;
         *(.rodata .rodata.*)
         *(.srodata .srodata.*)
+        . = ALIGN( 4K );
+        __kernel_rodata_end__ = .;
     } > ram
 
     .data :
     {
-        . = ALIGN( 8 );
+        __kernel_data_start__ = .;
         *(.data .data.*)
         __global_pointer$ = . + 0x800;
         *(.sdata .sdata.*)
@@ -72,6 +81,8 @@ SECTIONS
         . = ALIGN( 16 );
         . += 16K;
         __stack_top = .;
+        . = ALIGN( 4K );
+        __kernel_data_end__ = .;
     } > ram
 
     _end = .;

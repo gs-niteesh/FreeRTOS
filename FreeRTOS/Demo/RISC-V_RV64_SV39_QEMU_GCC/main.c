@@ -32,7 +32,12 @@ void freertos_risc_v_application_exception_handler( uint64_t ullScause,
                                                     uint64_t ullSepc,
                                                     uint64_t ullStval )
 {
-    vConsoleWrite( "\n*** Unexpected S-mode exception: scause = " );
+    uint64_t ullSstatus;
+
+    __asm volatile ( "csrr %0, sstatus" : "=r" ( ullSstatus ) );
+
+    vConsoleWrite( ( ullSstatus & portSSTATUS_SPP ) ? "\n*** Exception from S-mode" : "\n*** Exception from U-mode" );
+    vConsoleWrite( ": scause = " );
     vConsoleWriteHex( ullScause );
     vConsoleWrite( " sepc = " );
     vConsoleWriteHex( ullSepc );
